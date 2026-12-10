@@ -14,7 +14,6 @@ let modoDocumento = 'receta';
 let borrador = {};
 let inicializadoDocumentos = false;
 let exportandoDocumento = false;
-let pendienteDocumentos;
 let restaurandoBorrador = false;
 let estadoMostrado;
 const camposPaciente = ['nombre','fecha','fnac','edad','dom','dom-show','dx'];
@@ -32,12 +31,7 @@ function escribeRegistro(key,value){
   datosDocumentos[key]={...value,ts:Math.max(Date.now(),(datosDocumentos[key]?.ts||0)+1)};
   // Los borradores clínicos se mantienen en memoria y se guardan cifrados en Firebase.
   LS.set('receta_documentos',Object.fromEntries(Object.entries(datosDocumentos).filter(([id])=>!id.startsWith('borrador:'))));
-  clearTimeout(pendienteDocumentos);
-  pendienteDocumentos=setTimeout(()=>sincronizaDocumentos().catch(errorDocumentos),550);
-}
-function errorDocumentos(error){
-  console.error(error);
-  $('doc-sync').textContent='No se sincronizaron los cambios. Revisa tu conexión y contraseña de cifrado en Opciones.';
+  cloudPush();
 }
 function actualizaPerfiles(){
   const lista=registros('perfil:').map(([id,p])=>[id.slice(7),p.etiqueta]);
@@ -331,7 +325,6 @@ async function exportaDocumento(accion){
   }
 }
 
-let sincronizacionDocumentos=Promise.resolve();
 function aplicaRegistros(remotos){
   const key='borrador:'+modoDocumento;
   const antes=datosDocumentos[key]?.ts;
@@ -354,37 +347,6 @@ function syncFondo(){
   const fondo=templates.findIndex(t=>t.name===datosDocumentos['fondo:actual']?.nombre);
   if(fondo>=0&&curTpl!==fondo){curTpl=fondo; $('tplSel').value=fondo; applyTemplate(fondo);}
 }
-async function leeRegistros(enc,password){
-  return enc?JSON.parse(await decSig(enc,password)):{};
-}
-function sincronizaDocumentos(){
-  if(!fbUser||!fbDb||!FB_PW) return Promise.resolve();
-  const password=FB_PW, uid=fbUser.uid, db=fbDb;
-  const ref=db.collection('users').doc(uid);
-  const actualiza=async()=>{
-    if(fbUser?.uid!==uid||FB_PW!==password) return;
-    const merged=await db.runTransaction(async tx=>{
-      const snap=await tx.get(ref);
-      const remote=await leeRegistros(snap.data()?.documentos,password);
-      const all=mergeByTs(remote,datosDocumentos);
-      if(Object.keys(all).some(key=>all[key]!==remote[key]&&(all[key].ts!==(remote[key]?.ts)))){
-        tx.set(ref,{documentos:await encSig(JSON.stringify(all),password)},{merge:true});
-      }
-      return all;
-    });
-    if(fbUser?.uid!==uid||FB_PW!==password)return;
-    aplicaRegistros(merged);
-    $('doc-sync').textContent='Perfiles, plantillas y borradores sincronizados.';
-  };
-  sincronizacionDocumentos=sincronizacionDocumentos.catch(()=>{}).then(actualiza);
-  return sincronizacionDocumentos;
-}
-async function recibeDocumentos(enc){
-  if(!enc||!FB_PW)return;
-  try{aplicaRegistros(await leeRegistros(enc,FB_PW));}
-  catch(error){errorDocumentos(error);}
-}
-
 function iniciaDocumentos(){
   datosDocumentos=LS.get('receta_documentos',{});
   if(!datosDocumentos['perfil:principal']){
@@ -424,26 +386,37 @@ const claveUltimaReceta='receta_ultima_generada';
 let ultimaReceta;
 function guardaUltimaReceta(estado){
   // Conserva una sola receta completa en el dispositivo para poder recuperarla sin conexión.
-  ultimaReceta=estado;
-  LS.set(claveUltimaReceta,estado);
+  ultimaReceta={...estado,generada:Math.max(Date.now(),(ultimaReceta?.generada||0)+1)};
+  LS.set(claveUltimaReceta,ultimaReceta);
   $('rx-ultima').disabled=false;
+  cloudPush();
 }
-function cargaUltimaReceta(){
-  if(!ultimaReceta)return;
-  if(tieneContenidoReceta()&&!confirm('¿Reemplazar la receta que estás editando por la última generada?'))return;
-  if(datosDocumentos['perfil:'+ultimaReceta.perfil]&&!datosDocumentos['perfil:'+ultimaReceta.perfil].eliminado){
-    cambiaPerfil(ultimaReceta.perfil);
+function descripcionUltimaReceta(receta){
+  const nombre=receta.campos.nombre.trim()||'Paciente sin nombre';
+  const fecha=receta.generada?new Date(receta.generada).toLocaleString('es-MX'):('Fecha de receta: '+fmt(receta.campos.fecha));
+  return nombre+' · '+fecha;
+}
+function cargaUltimaReceta(receta=ultimaReceta){
+  if(!receta)return;
+  const aviso=tieneContenidoReceta()?' Esto reemplaza el formulario actual.':'';
+  if(!confirm('¿Cargar esta receta?\n'+descripcionUltimaReceta(receta)+aviso))return;
+  if(datosDocumentos['perfil:'+receta.perfil]&&!datosDocumentos['perfil:'+receta.perfil].eliminado){
+    cambiaPerfil(receta.perfil);
   }
-  const fondo=templates.findIndex(t=>t.name===ultimaReceta.fondo);
-  if(fondo>=0){$('tplSel').value=fondo;setTemplate(fondo);}
-  cargaEstadoReceta(ultimaReceta);
+  const fondo=templates.findIndex(t=>t.name===receta.fondo);
+  if(fondo>=0){
+    curTpl=fondo;
+    $('tplSel').value=fondo;
+    applyTemplate(fondo);
+  }
+  cargaEstadoReceta(receta,false);
   muestraRecetasFrecuentes('');
 }
 function tieneContenidoReceta(){
   const estado=estadoBorrador();
   return Boolean(estado.campos.nombre.trim()||estado.campos.nota.trim()||estado.meds.some(([nombre,indicacion])=>nombre.trim()||indicacion.trim()));
 }
-function cargaEstadoReceta(estado){
+function cargaEstadoReceta(estado,registrar=true){
   const previo=restaurandoBorrador;
   restaurandoBorrador=true;
   try{
@@ -455,6 +428,7 @@ function cargaEstadoReceta(estado){
     }
     if(!$('meds').children.length)addMed();
   }finally{restaurandoBorrador=previo;}
+  if(!registrar)estadoMostrado=JSON.stringify(estadoBorrador());
   sync();
 }
 function muestraRecetasFrecuentes(seleccion=$('rx-frecuente').value){
