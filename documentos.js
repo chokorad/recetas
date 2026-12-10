@@ -278,11 +278,23 @@ function paginaTexto(text,box){
   }
   return pages;
 }
+function abrePDFImpresion(pdf,vista,filename){
+  if(!vista||vista.closed){
+    pdf.save(filename);
+    alert('Abre el PDF descargado para imprimir.');
+    return;
+  }
+  pdf.autoPrint();
+  const url=URL.createObjectURL(pdf.output('blob'));
+  vista.location.replace(url);
+  const cerrar=setInterval(()=>{
+    if(vista.closed){clearInterval(cerrar);URL.revokeObjectURL(url);}
+  },2000);
+}
 async function exportaDocumento(accion){
   if(exportandoDocumento||!validaDocumento()) return;
   guardaBorrador();
   const print=accion==='print'?window.open('','_blank'):null;
-  if(accion==='print'&&!print){alert('Permite ventanas emergentes para imprimir.');return;}
   const paper=$('receta'), box=$('p-body');
   const titulo=borrador.titulo||tiposDocumento[modoDocumento];
   const nombre=borrador.persona||(['certificado','referencia'].includes(modoDocumento)?$('nombre').value:'');
@@ -301,19 +313,15 @@ async function exportaDocumento(accion){
       paper.classList.toggle('documento-cont',i<pages.length-1);
       images.push(await render());
     }
-    if(print){
-      print.document.write('<!doctype html><html><head><title>'+esc(titulo)+'</title><style>@page{size:letter;margin:0}body{margin:0}img{width:8.5in;display:block;break-inside:avoid}img+img{break-before:page}</style></head><body>'+
-        images.map(img=>'<img src="'+img+'" alt="">').join('')+'</body></html>');
-      print.document.close();
-      await Promise.all(Array.from(print.document.images,img=>img.decode()));
-      print.print();
-    }else{
-      const pdf=new window.jspdf.jsPDF({orientation:'portrait',unit:'in',format:'letter'});
-      images.forEach((img,i)=>{if(i)pdf.addPage();pdf.addImage(img,'JPEG',0,carta?0:0.35,8.5,height);});
+    const pdf=new window.jspdf.jsPDF({orientation:'portrait',unit:'in',format:'letter'});
+    pdf.setProperties({title:filename});
+    images.forEach((img,i)=>{if(i)pdf.addPage();pdf.addImage(img,'JPEG',0,carta?0:0.35,8.5,height);});
+    if(accion==='print') abrePDFImpresion(pdf,print,filename);
+    else if(accion==='share'){
       const file=new File([pdf.output('blob')],filename,{type:'application/pdf'});
-      if(accion==='share'&&navigator.canShare?.({files:[file]})) await navigator.share({files:[file],title:titulo});
+      if(navigator.canShare?.({files:[file]})) await navigator.share({files:[file],title:titulo});
       else pdf.save(filename);
-    }
+    }else pdf.save(filename);
   }catch(e){
     if(print) print.close();
     if(e.name!=='AbortError'){console.error(e);alert('No se pudo exportar el documento.');}

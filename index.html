@@ -808,20 +808,13 @@ async function hacerPDF(modo){
     guardaUltimaReceta(estado);
     guardarPacienteActual();
     document.querySelectorAll('#meds .medrow').forEach(saveMedFromRow);
-    if(vista&&!vista.closed){
-      pdf.autoPrint();
-      const url=URL.createObjectURL(pdf.output('blob'));
-      vista.location.replace(url);
-      const cerrar=setInterval(()=>{
-        if(vista.closed){clearInterval(cerrar); URL.revokeObjectURL(url);}
-      },2000);
-    }else if(modo==='share'){
+    if(modo==='print') abrePDFImpresion(pdf,vista,fname);
+    else if(modo==='share'){
       const file=new File([pdf.output('blob')],fname,{type:'application/pdf'});
       if(navigator.canShare?.({files:[file]})) await navigator.share({files:[file],title:'Receta médica'});
       else pdf.save(fname);
     }else{
       pdf.save(fname);
-      if(modo==='print') alert('Abre el PDF descargado para imprimir la receta.');
     }
   }catch(e){
     if(vista) vista.close();
