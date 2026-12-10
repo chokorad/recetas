@@ -864,9 +864,19 @@ function applyFirma(){
   const show = SIGN && firmaOn;
   if(show){$('sigImg').src=SIGN;$('sigImg').style.display='';}
   else {$('sigImg').removeAttribute('src');$('sigImg').style.display='none';}
-  const t=$('firmaToggle'); if(t) t.style.display = SIGN ? '' : 'none';
+  $('firmaToggle').style.display = SIGN || ENCBLOB ? '' : 'none';
+  $('firmaChk').checked = Boolean(show);
 }
-function setFirma(on){ firmaOn=on; try{$('firmaChk').checked=on;}catch(e){} applyFirma(); }
+let intentoFirma=0;
+function pedirFirma(){
+  $('unlock').classList.add('open');
+  $('u-pw').focus();
+}
+function setFirma(on){
+  firmaOn=on && Boolean(SIGN);
+  applyFirma();
+  if(on && !SIGN && ENCBLOB) pedirFirma();
+}
 function fileToSmallPng(file){
   return new Promise((res,rej)=>{ const r=new FileReader();
     r.onload=()=>{ const img=new Image(); img.onload=()=>{
@@ -885,7 +895,7 @@ async function guardarFirma(){
   try{
     const dataURL=await fileToSmallPng(f);
     lastEnc=await encSig(dataURL,pw); LS.set('receta_firma_enc', lastEnc); ENCBLOB=lastEnc;
-    SIGN=dataURL; try{sessionStorage.setItem('receta_firma_ses',dataURL);}catch(e){}
+    SIGN=dataURL; firmaOn=true; try{sessionStorage.setItem('receta_firma_ses',dataURL);}catch(e){}
     applyFirma(); sync(); $('s-sigfile').value=''; $('s-sigpw').value='';
     msg.textContent='✓ Firma cifrada guardada. Para usarla en todos tus dispositivos, descarga firma.enc y súbelo a tu repo.';
   }catch(e){console.error(e);msg.textContent='No se pudo guardar la firma.';}
@@ -893,7 +903,7 @@ async function guardarFirma(){
 function borrarFirma(){
   if(!confirm('¿Borrar la firma de este dispositivo?')) return;
   try{localStorage.removeItem('receta_firma_enc');sessionStorage.removeItem('receta_firma_ses');}catch(e){}
-  SIGN=''; applyFirma(); sync(); $('s-sigmsg').textContent='Firma borrada de este dispositivo.';
+  SIGN=''; ENCBLOB=null; lastEnc=null; applyFirma(); sync(); $('s-sigmsg').textContent='Firma borrada de este dispositivo.';
 }
 function descargarEnc(){
   const enc=lastEnc||LS.get('receta_firma_enc',null);
@@ -905,19 +915,29 @@ function descargarEnc(){
 async function doUnlock(){
   const pw=$('u-pw').value, enc=ENCBLOB||LS.get('receta_firma_enc',null), m=$('u-msg');
   if(!enc){closeUnlock();return;}
+  const intento=++intentoFirma;
   m.textContent='Desbloqueando…';
-  try{ const d=await decSig(enc,pw); SIGN=d; try{sessionStorage.setItem('receta_firma_ses',d);}catch(e){} applyFirma(); sync(); closeUnlock(); }
-  catch(e){ m.textContent='Contraseña incorrecta.'; }
+  try{
+    const d=await decSig(enc,pw);
+    if(intento!==intentoFirma)return;
+    SIGN=d;
+    firmaOn=true;
+    try{sessionStorage.setItem('receta_firma_ses',d);}catch(e){}
+    closeUnlock();
+    sync();
+  }catch(e){
+    if(intento===intentoFirma) m.textContent='Contraseña incorrecta.';
+  }
 }
-function closeUnlock(){ $('unlock').classList.remove('open'); $('u-pw').value=''; $('u-msg').textContent=''; }
+function closeUnlock(){ intentoFirma++; $('unlock').classList.remove('open'); $('u-pw').value=''; $('u-msg').textContent=''; applyFirma(); }
 function skipUnlock(){ closeUnlock(); }
 async function initFirma(){
   let ses=''; try{ses=sessionStorage.getItem('receta_firma_ses')||'';}catch(e){}
   if(ses){ SIGN=ses; applyFirma(); return; }
   try{ const r=await fetch('firma.enc?cb='+Date.now(),{cache:'no-store'}); if(r.ok){ ENCBLOB=await r.json(); } }catch(e){}
   if(!ENCBLOB) ENCBLOB=LS.get('receta_firma_enc',null);
-  if(ENCBLOB) $('unlock').classList.add('open');
   applyFirma();
+  if(ENCBLOB) pedirFirma();
 }
 
 // ===== Perfiles: pacientes y catálogo de medicamentos (local + nube opcional) =====
