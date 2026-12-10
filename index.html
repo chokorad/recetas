@@ -242,6 +242,13 @@ input.err,textarea.err{border-color:#d9534f !important;background:rgba(217,83,79
 
   <div class="card" id="rx-editor">
     <h2>Tratamiento</h2>
+    <div class="toolbar">
+      <button class="tool" id="rx-ultima" onclick="cargaUltimaReceta()" disabled>Cargar última receta</button>
+      <select id="rx-frecuente" aria-label="Recetas frecuentes" onchange="cargaRecetaFrecuente(this.value)"></select>
+      <button class="tool" onclick="guardaRecetaFrecuente(false)">Guardar como frecuente</button>
+      <button class="tool" id="rx-actualiza" onclick="guardaRecetaFrecuente(true)" disabled>Actualizar frecuente</button>
+      <button class="tool" id="rx-elimina" onclick="eliminaRecetaFrecuente()" disabled>Eliminar frecuente</button>
+    </div>
     <div id="meds"></div>
     <datalist id="med-cat"></datalist>
     <button class="addbtn" onclick="addMed()">＋ Agregar medicamento</button>
@@ -593,6 +600,7 @@ function edadTxt(){
   return /^\d+$/.test(e) ? (e+' años') : e;
 }
 function sync(){
+  if(generandoReceta) return;
   guardaBorrador();
   if(modoDocumento!=='receta'){syncDocumento();return;}
   $('p-nombre').textContent = $('nombre').value.trim() || '—';
@@ -746,9 +754,8 @@ function bloqueoControlados(){
 async function renderBody(bodyHTML){
   const box=$('p-body'); const saved=box.innerHTML;
   box.innerHTML=bodyHTML; autofit();
-  const img=await render();
-  box.innerHTML=saved; autofit();
-  return img;
+  try{return await render();}
+  finally{box.innerHTML=saved; autofit();}
 }
 async function render(){
   try{ await document.fonts.ready; await document.fonts.load('600 40px "Cormorant SC"'); }catch(e){}
@@ -764,47 +771,60 @@ async function render(){
   });
   return canvas.toDataURL('image/jpeg',0.92);
 }
+let generandoReceta=false;
 async function hacerPDF(modo){
   if(modoDocumento!=='receta') return exportaDocumento(modo);
-  sync(); if(bloqueoControlados()) return; guardarPacienteActual(); document.querySelectorAll("#meds .medrow").forEach(saveMedFromRow); const spin=$("spin"); const recetas=buildRecetas();
-  $('spinTxt').textContent=(modo==='share'?'Preparando para compartir…':'Generando PDF…')+(recetas.length>1?' ('+recetas.length+' hojas)':''); spin.style.display='flex';
+  if(generandoReceta) return;
+  sync();
+  if(bloqueoControlados()) return;
+
+  // Abre la pestaña durante el clic para conservar el permiso de ventana emergente.
+  const vista=modo==='print'?window.open('','_blank'):null;
+  const estado={...estadoBorrador(),perfil:perfilActivo,fondo:templates[curTpl]?.name};
+  const recetas=buildRecetas();
+  const carta=S.tamano==='carta';
+  const altura=carta?11:6.071;
+  const nombre=($('nombre').value.trim()||'Paciente').replace(/[^\w\sáéíóúñ]/gi,'').replace(/\s+/g,'_');
+  const fname='Receta_'+nombre+'.pdf';
+  generandoReceta=true;
+  $('spinTxt').textContent=modo==='print'?'Preparando impresión…':'Generando PDF…';
+  $('spin').style.display='flex';
   try{
-    const {jsPDF}=window.jspdf; const carta=S.tamano==='carta';
-    const pdf=new jsPDF({orientation:'portrait',unit:'in',format:[8.5,11]});
-    for(let i=0;i<recetas.length;i++){
-      const img=await renderBody(recetas[i]);
-      if(i>0) pdf.addPage([8.5,11],'portrait');
-      if(carta) pdf.addImage(img,'JPEG',0,0,8.5,11);
-      else pdf.addImage(img,'JPEG',0,0.35,8.5,6.071);
+    const pdf=new window.jspdf.jsPDF({orientation:'portrait',unit:'in',format:'letter'});
+    pdf.setProperties({title:fname});
+    for(const [i,receta] of recetas.entries()){
+      const img=await renderBody(receta);
+      if(i) pdf.addPage();
+      pdf.addImage(img,'JPEG',0,carta?0:0.35,8.5,altura);
     }
-    const nombre=($('nombre').value.trim()||'Paciente').replace(/[^\w\sáéíóúñ]/gi,'').replace(/\s+/g,'_');
-    const fname='Receta_'+nombre+'.pdf';
-    if(modo==='share'){
-      const blob=pdf.output('blob'); const file=new File([blob],fname,{type:'application/pdf'});
-      if(navigator.canShare && navigator.canShare({files:[file]})) await navigator.share({files:[file],title:'Receta médica'});
+    guardaUltimaReceta(estado);
+    guardarPacienteActual();
+    document.querySelectorAll('#meds .medrow').forEach(saveMedFromRow);
+    if(vista&&!vista.closed){
+      pdf.autoPrint();
+      const url=URL.createObjectURL(pdf.output('blob'));
+      vista.location.replace(url);
+      const cerrar=setInterval(()=>{
+        if(vista.closed){clearInterval(cerrar); URL.revokeObjectURL(url);}
+      },2000);
+    }else if(modo==='share'){
+      const file=new File([pdf.output('blob')],fname,{type:'application/pdf'});
+      if(navigator.canShare?.({files:[file]})) await navigator.share({files:[file],title:'Receta médica'});
       else pdf.save(fname);
-    }else pdf.save(fname);
-  }catch(e){ if(e&&e.name!=='AbortError'){console.error(e);alert('No se pudo generar el PDF.');} }
-  finally{ spin.style.display='none'; }
-}
-async function imprimir(){
-  if(modoDocumento!=='receta') return exportaDocumento('print');
-  sync(); if(bloqueoControlados()) return; guardarPacienteActual(); document.querySelectorAll("#meds .medrow").forEach(saveMedFromRow); const spin=$("spin"); const recetas=buildRecetas();
-  $('spinTxt').textContent='Preparando impresión…'; spin.style.display='flex';
-  try{
-    const carta=S.tamano==='carta';
-    const imgCss = carta ? 'width:8.5in;height:11in;display:block' : 'width:8.5in;display:block;margin-top:0.35in';
-    let body='';
-    for(let i=0;i<recetas.length;i++){
-      const img=await renderBody(recetas[i]);
-      body+='<div style="page-break-after:'+(i<recetas.length-1?'always':'auto')+'"><img src="'+img+'" style="'+imgCss+'"></div>';
+    }else{
+      pdf.save(fname);
+      if(modo==='print') alert('Abre el PDF descargado para imprimir la receta.');
     }
-    const w=window.open('','_blank');
-    w.document.write('<html><head><title>Receta</title><style>@page{size:8.5in 11in;margin:0}html,body{margin:0;background:#fff}img{max-width:none}</style></head><body onload="setTimeout(function(){window.print()},400)">'+body+'</body></html>');
-    w.document.close();
-  }catch(e){console.error(e);alert('No se pudo abrir la impresión.');}
-  finally{ spin.style.display='none'; }
+  }catch(e){
+    if(vista) vista.close();
+    if(e.name!=='AbortError'){console.error(e);alert('No se pudo generar el PDF de la receta.');}
+  }finally{
+    generandoReceta=false;
+    $('spin').style.display='none';
+    sync();
+  }
 }
+function imprimir(){ return hacerPDF('print'); }
 
 function fillDemo(){
   $('nombre').value='Lorem Ipsum';
@@ -816,7 +836,7 @@ function fillDemo(){
   addMed('Paracetamol 500 mg','Tomar 1 tableta VO c/8 hrs si hay dolor', false, 1, 20, 'tabletas');
   addMed('Loratadina/Ambroxol','Tomar 10 mL VO c/12 hrs por 5 días', false, 1, 120, 'mL', 'frasco');
 }
-function limpiar(){ $('nombre').value=''; $('fnac').value=''; $('edad').value=''; $('nota').value=''; $('dom').value=''; $('dx').value=''; document.querySelectorAll('.err').forEach(e=>e.classList.remove('err')); $('meds').innerHTML=''; medId=0; addMed(); $('nombre').focus(); }
+function limpiar(){ muestraRecetasFrecuentes(''); $('nombre').value=''; $('fnac').value=''; $('edad').value=''; $('nota').value=''; $('dom').value=''; $('dx').value=''; document.querySelectorAll('.err').forEach(e=>e.classList.remove('err')); $('meds').innerHTML=''; medId=0; addMed(); $('nombre').focus(); }
 function toggleTheme(){ const cur=document.documentElement.getAttribute('data-theme');
   const dark=cur?cur==='dark':window.matchMedia('(prefers-color-scheme: dark)').matches;
   document.documentElement.setAttribute('data-theme',dark?'light':'dark'); }

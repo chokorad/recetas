@@ -337,17 +337,18 @@ function aplicaRegistros(remotos){
   const antes=datosDocumentos[key]?.ts;
   datosDocumentos=mergeByTs(remotos,datosDocumentos);
   LS.set('receta_documentos',Object.fromEntries(Object.entries(datosDocumentos).filter(([id])=>!id.startsWith('borrador:'))));
-  if(!$('modal').classList.contains('open')&&!exportandoDocumento){
+  if(!$('modal').classList.contains('open')&&!exportandoDocumento&&!generandoReceta){
     actualizaPerfiles();
     syncFondo();
   }
   const editando=document.activeElement?.matches('input,textarea,select');
-  if(antes!==datosDocumentos[key]?.ts&&!editando&&!exportandoDocumento){
+  if(antes!==datosDocumentos[key]?.ts&&!editando&&!exportandoDocumento&&!generandoReceta){
     cargaBorrador(modoDocumento);
     if(modoDocumento==='receta') sync();
     else syncDocumento();
   }
   if(document.activeElement!==$('doc-plantilla')) muestraPlantillas();
+  if(document.activeElement!==$('rx-frecuente')) muestraRecetasFrecuentes();
 }
 function syncFondo(){
   const fondo=templates.findIndex(t=>t.name===datosDocumentos['fondo:actual']?.nombre);
@@ -408,10 +409,90 @@ function iniciaDocumentos(){
   });
   cambiaDocumento('receta');
   inicializadoDocumentos=true;
+  ultimaReceta=LS.get(claveUltimaReceta,null);
+  $('rx-ultima').disabled=!ultimaReceta;
+  muestraRecetasFrecuentes();
 }
 
 function restauraTextoOriginal(){
   borrador.cuerpo=modoDocumento==='certificado'?textoCertificado:cartas[borrador.carta];
   muestraBorrador();
   sync();
+}
+
+const claveUltimaReceta='receta_ultima_generada';
+let ultimaReceta;
+function guardaUltimaReceta(estado){
+  // Conserva una sola receta completa en el dispositivo para poder recuperarla sin conexión.
+  ultimaReceta=estado;
+  LS.set(claveUltimaReceta,estado);
+  $('rx-ultima').disabled=false;
+}
+function cargaUltimaReceta(){
+  if(!ultimaReceta)return;
+  if(tieneContenidoReceta()&&!confirm('¿Reemplazar la receta que estás editando por la última generada?'))return;
+  if(datosDocumentos['perfil:'+ultimaReceta.perfil]&&!datosDocumentos['perfil:'+ultimaReceta.perfil].eliminado){
+    cambiaPerfil(ultimaReceta.perfil);
+  }
+  const fondo=templates.findIndex(t=>t.name===ultimaReceta.fondo);
+  if(fondo>=0){$('tplSel').value=fondo;setTemplate(fondo);}
+  cargaEstadoReceta(ultimaReceta);
+  muestraRecetasFrecuentes('');
+}
+function tieneContenidoReceta(){
+  const estado=estadoBorrador();
+  return Boolean(estado.campos.nombre.trim()||estado.campos.nota.trim()||estado.meds.some(([nombre,indicacion])=>nombre.trim()||indicacion.trim()));
+}
+function cargaEstadoReceta(estado){
+  const previo=restaurandoBorrador;
+  restaurandoBorrador=true;
+  try{
+    restauraCampos(estado.campos);
+    $('meds').replaceChildren();
+    for(const med of estado.meds){
+      addMed(...med);
+      $('meds').lastElementChild.querySelector('.m-ctrl').checked=med[2];
+    }
+    if(!$('meds').children.length)addMed();
+  }finally{restaurandoBorrador=previo;}
+  sync();
+}
+function muestraRecetasFrecuentes(seleccion=$('rx-frecuente').value){
+  const items=registros('frecuente:').map(([id,p])=>[id,p.nombre]);
+  opciones($('rx-frecuente'),[['','Recetas frecuentes'],...items],seleccion);
+  const activa=Boolean($('rx-frecuente').value);
+  $('rx-actualiza').disabled=$('rx-elimina').disabled=!activa;
+}
+function guardaRecetaFrecuente(actualizar){
+  const id=$('rx-frecuente').value;
+  if(actualizar&&!id)return;
+  const estado=estadoBorrador();
+  const meds=estado.meds.filter(([nombre,indicacion])=>nombre.trim()||indicacion.trim());
+  const nota=estado.campos.nota.trim();
+  if(!meds.length&&!nota){alert('Agrega un tratamiento o una indicación para guardar la receta frecuente.');return;}
+  const nombre=actualizar?datosDocumentos[id].nombre:prompt('Nombre de la receta frecuente')?.trim();
+  if(!nombre)return;
+  if(!confirm(actualizar?'¿Actualizar esta receta frecuente con el tratamiento editable?':'Verifica que el tratamiento y las indicaciones no incluyan datos del paciente. ¿Guardar receta frecuente?'))return;
+  const key=actualizar?id:'frecuente:'+crypto.randomUUID();
+  escribeRegistro(key,{nombre,meds,nota});
+  muestraRecetasFrecuentes(key);
+}
+function cargaRecetaFrecuente(id){
+  muestraRecetasFrecuentes(id);
+  const receta=datosDocumentos[id];
+  if(!receta||receta.eliminado)return;
+  if(tieneContenidoReceta()&&!confirm('¿Reemplazar el contenido actual y comenzar una receta con esta plantilla?')){
+    muestraRecetasFrecuentes('');
+    return;
+  }
+  cargaEstadoReceta({
+    campos:{nombre:'',fecha:todayLocal(),fnac:'',edad:'',dom:'','dom-show':false,dx:'',nota:receta.nota},
+    meds:receta.meds
+  });
+}
+function eliminaRecetaFrecuente(){
+  const id=$('rx-frecuente').value;
+  if(!id||!confirm('¿Eliminar la receta frecuente seleccionada?'))return;
+  escribeRegistro(id,{eliminado:true});
+  muestraRecetasFrecuentes('');
 }

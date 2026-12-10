@@ -1,5 +1,5 @@
 // Service worker — Receta médica (app shell offline)
-const CACHE = 'receta-v2';
+const CACHE = 'receta-v3';
 const CORE = ['./', './index.html', './documentos.js',
   './icons/icon-192.png','./icons/icon-512.png','./icons/maskable-512.png','./icons/icon-180.png'];
 self.addEventListener('install', e => {
